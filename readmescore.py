@@ -17,14 +17,21 @@ CHECKS = [
 HEADING_CHECKS = {"title", "description", "install", "usage", "structure"}
 FENCE = re.compile(r"^[ ]{0,3}(```|~~~).*?^[ ]{0,3}\1[ \t]*$", re.M | re.S)
 
+FENCE_OPEN = re.compile(r"^[ ]{0,3}(```|~~~)", re.M)
+
 def _prose(text):
-    """Text with fenced code blocks removed, so '# comment' lines in code are not headings."""
-    return FENCE.sub("", text)
+    """Text with fenced code blocks removed, so '# comment' lines in code are not headings.
+
+    An unclosed fence swallows the rest of the file, as real markdown does.
+    """
+    t = FENCE.sub("", text)
+    m = FENCE_OPEN.search(t)
+    return t[:m.start()] if m else t
 
 def score(text):
     if not isinstance(text, str):
         raise TypeError("text must be a string")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     got, missing = 0, []
     for key, pts, msg, fn in CHECKS:
         if key in HEADING_CHECKS:
@@ -48,11 +55,26 @@ def main(argv=None):
     ap.add_argument("--min", type=int, default=0, help="exit 1 if score is below this")
     a = ap.parse_args(argv)
     try:
-        with open(a.file, encoding="utf-8") as fh:
-            n, missing = score(fh.read())
-    except (OSError, UnicodeDecodeError) as e:
-        print(f"error: cannot read {a.file}: {e}", file=sys.stderr)
+        with open(a.file, "rb") as fh:
+            data = fh.read()
+    except FileNotFoundError:
+        print(f"readmescore: no such file: {a.file}", file=sys.stderr)
         return 2
+    except IsADirectoryError:
+        print(f"readmescore: is a directory: {a.file}", file=sys.stderr)
+        return 2
+    except PermissionError:
+        print(f"readmescore: permission denied: {a.file}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"readmescore: could not read {a.file}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        print(f"readmescore: {a.file} is not valid UTF-8 (byte {exc.start}); convert it to UTF-8 first", file=sys.stderr)
+        return 2
+    n, missing = score(text)
     if a.json:
         print(json.dumps({"score": n, "grade": grade(n), "missing": [dict(check=k, points=p, advice=m) for k, p, m in missing]}, indent=2))
     else:
