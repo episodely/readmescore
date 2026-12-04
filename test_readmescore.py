@@ -48,3 +48,49 @@ def test_cli_missing_file_and_min(tmp_path, capsys):
 def test_cli_bad_encoding(tmp_path):
     p = tmp_path / "R.md"; p.write_bytes(b"\xff\xfe\xfa")
     assert main([str(p)]) == 2
+
+# --- regression tests for the 0.2.0 hardening pass ---
+
+def test_bom_does_not_cost_points():
+    assert score("\ufeff" + GOOD) == score(GOOD)
+
+def test_unclosed_fence_swallows_rest():
+    # heading-based checks no longer see sections inside an unclosed fence;
+    # body-mention checks (license, tests) scan raw text by design
+    _, missing = score("# T\n```\n## Install\n## Usage\n## License\n")
+    keys = {k for k, _, _ in missing}
+    assert {"install", "usage", "structure"} <= keys
+
+def test_closed_fence_still_hides_headings():
+    _, missing = score("# T\n```\n## Install\n```\n")
+    assert any(k == "install" for k, _, _ in missing)
+
+def test_cli_bom_file(tmp_path, capsys):
+    p = tmp_path / "R.md"
+    p.write_bytes(b"\xef\xbb\xbf" + GOOD.encode("utf-8"))
+    assert main([str(p)]) == 0
+    assert "Traceback" not in capsys.readouterr().err
+
+def test_cli_directory_is_clean(tmp_path, capsys):
+    assert main([str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "is a directory" in err and "Traceback" not in err
+
+def test_cli_missing_file_message(tmp_path, capsys):
+    assert main([str(tmp_path / "nope.md")]) == 2
+    err = capsys.readouterr().err
+    assert "no such file" in err and "Traceback" not in err
+
+def test_cli_bad_encoding_message(tmp_path, capsys):
+    p = tmp_path / "R.md"; p.write_bytes(b"\xff\xfe\xfa")
+    assert main([str(p)]) == 2
+    err = capsys.readouterr().err
+    assert "UTF-8" in err and "Traceback" not in err
+
+def test_cli_json_shape(tmp_path, capsys):
+    import json as _json
+    p = tmp_path / "R.md"; p.write_text(GOOD)
+    assert main([str(p), "--json"]) == 0
+    data = _json.loads(capsys.readouterr().out)
+    assert set(data) == {"score", "grade", "missing"}
+    assert all(set(m) == {"check", "points", "advice"} for m in data["missing"])
